@@ -84,6 +84,31 @@ What I learned:
 - The query is traced as before by passing `config={"run_name": "pdf_rag_query"}` to `chain.invoke(...)`, which gives that run a readable name.
 - `@traceable` works on any Python function, not only LangChain components, so a whole pipeline can be traced end to end.
 
+`langsmith-masterclass/3_rag_v3.py` traces the whole flow (load, split, embed, and query) under one root run:
+
+- In v2, the setup and the query were two separate top-level runs. In v3, one function, `setup_pipeline_and_query`, is decorated with `@traceable(name="pdf_rag_full_run")` and does both the setup and the question, so it becomes the root run.
+- Everything called inside it nests under that root: `setup_pipeline` (with `load_pdf`, `split_documents`, and `build_vectorstore` inside it) and the LangChain chain, which is named with `run_name` in its `config`.
+- `tags=["setup"]` on `setup_pipeline` adds a tag to that run, which helps with filtering runs in LangSmith.
+- One question gives one entry in LangSmith with every step inside it, instead of separate entries to piece together.
+
+`langsmith-masterclass/4_agent.py` is a ReAct agent: instead of fixed steps, the model decides which tool to call, reads the result, and repeats until it can answer. It has two tools, `get_weather_data` (Weatherstack API) and `search_web_query` (DuckDuckGo search through `ddgs`), and it runs through `create_react_agent` and `AgentExecutor`.
+
+What I learned about the agent flow:
+
+- `@tool` turns a Python function into a tool. The model chooses tools from the function name and docstring, so the docstring matters.
+- The ReAct prompt is pulled with `hub.pull("hwchase17/react")`. It gives the model a fixed format (`Thought`, `Action`, `Action Input`, `Observation`) and has placeholders for the tools, the question, and the earlier steps (`agent_scratchpad`).
+- The model only writes text. `AgentExecutor` reads the `Action` and `Action Input` lines, runs the real function, and writes the `Observation` itself. Then it calls the model again, until there is a `Final Answer`.
+- A stop sequence (`stop_sequence=["Observation:"]`) tells the model to stop before it writes the `Observation`, so it cannot make up a tool result.
+- `max_iterations=5` caps the loop. "Agent stopped due to iteration limit" meant every round was failing.
+
+How I debugged it, using the run output and the trace in LangSmith, where each round's model output and each tool's input and output are visible:
+
+- **Every tool got a stray letter.** The `Action Input` showed `GurgaonO` instead of `Gurgaon`, so both tools received a wrong input. Testing the model directly showed that Cohere leaves the first letter of a `\nObservation` stop sequence behind. Using `["Observation:"]` fixed it.
+- **The ready-made DuckDuckGo tool returned nothing,** because it uses an old package. I replaced it with a small `@tool` function that uses `ddgs`. That search is sometimes unreliable, and an error that is not caught inside a tool ends the whole run.
+- **The weather tool returned API errors** (`615`, then `101 invalid_access_key`). The key only worked once I subscribed to the Weatherstack API in my APILayer account and called its APILayer endpoint.
+- **The API key lives in `.env`,** read with `os.getenv("WEATHERSTACK_API_KEY")`, never in the code.
+- **A wrong virtual environment gave an `ImportError` for `create_react_agent`.** The agent classes in this script need the older LangChain 0.3 in the masterclass venv, not the newer one in the root venv.
+
 ## Concepts covered so far
 
 - Defining graph state with `TypedDict`
