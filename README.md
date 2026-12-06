@@ -16,7 +16,7 @@ It is a personal learning project, not production code.
 | `6_Conditional_Simple_Workflow.ipynb` | Conditional workflow: a node generates random marks, and a routing function sends the graph to a fail, average, or good node based on the score |
 | `7_Conditional_LLM_Workflow.ipynb` | Conditional LLM workflow: an LLM classifies a review as positive or negative; positive reviews get a thank-you reply, negative ones are diagnosed (issue type, tone, urgency) with structured output and get a support reply |
 | `8_Iterative_LLM_Workflow.ipynb` | Iterative (loop) LLM workflow: one model generates a tweet, a second evaluates it with structured output, and a third rewrites it from the feedback; the loop repeats until the tweet is approved or a maximum iteration count is reached |
-| `9_Project_Chatbot.ipynb` | Chatbot project: a single-node LangGraph chatbot using a Cohere model, with conversation memory per `thread_id` (via `MemorySaver`) and a terminal chat loop that streams replies |
+| `9_Project_Chatbot.ipynb` | Chatbot project: a LangGraph chatbot using a Cohere model, with conversation memory per `thread_id` (via `MemorySaver`) and a terminal chat loop that streams replies. It also has three tools (web search, a weather API, and a calculator I wrote): the model decides whether to answer or call a tool, and the tool results go back to the model, traced in LangSmith |
 
 More notebooks will be added as I progress.
 
@@ -109,6 +109,14 @@ How I debugged it, using the run output and the trace in LangSmith, where each r
 - **The API key lives in `.env`,** read with `os.getenv("WEATHERSTACK_API_KEY")`, never in the code.
 - **A wrong virtual environment gave an `ImportError` for `create_react_agent`.** The agent classes in this script need the older LangChain 0.3 in the masterclass venv, not the newer one in the root venv.
 
+I also traced the chatbot with tools in `9_Project_Chatbot.ipynb`. Its runs go to their own LangSmith project (`my-agentic-chatbot`, set with `LANGCHAIN_PROJECT` in the root `.env`), so they do not appear in the project of the masterclass scripts. What the traces showed me:
+
+- **The loop is visible.** One question appears as `chatNode`, then `tools`, then `chatNode` again, repeated for each round. A question asking for three cities' temperatures, an average, and a difference took five model rounds, and the three weather calls ran together in one round.
+- **A tool error goes back to the model.** The model called `calculate` with `operation: "mean"`, which my `Literal` type does not allow. The tool node returned the validation error as a message, and the model corrected itself in the next round. My docstring only said "Perform basic arithmetic operations", so the model guessed an operation.
+- **`invalid_tool_calls` are streaming fragments, not failures.** With `stream_mode="messages"`, `langchain-cohere` sends the JSON arguments in many small pieces. The real calls are intact in `tool_calls`, and the pieces end up in `invalid_tool_calls`. Before I filtered the calls in `chatNode`, the same pieces also made empty tool calls and a `BadRequestError`.
+- **The final answer was wrong, and the trace showed why.** The weather tool returns only the `current` part of the response, so the city is not visible. Searching `"Delhi"` gave Delhi, Ontario, Canada (5°C), while `"Delhi, India"` gave Delhi, India. The model also averaged the wrong numbers: with a calculator that takes only two numbers, it added Mumbai and Chennai and divided by 3, which gave 20 instead of about 21.67.
+- **Tokens grow every round.** Input tokens went from 148 to about 1,500 over the rounds, because each round resends the whole history, including the long weather responses.
+
 ## Concepts covered so far
 
 - Defining graph state with `TypedDict`
@@ -150,3 +158,10 @@ How I debugged it, using the run output and the trace in LangSmith, where each r
 - Streaming replies: `bot.stream(..., stream_mode="messages")` yields `(chunk, metadata)` pairs as the model generates text, and `st.write_stream` displays them live and returns the full reply
 - Multiple chats in one app: one `thread_id` per chat, a sidebar of chats, and `bot.get_state(config).values["messages"]` to reload a past chat's messages from the checkpointer
 - Streamlit button callbacks (`on_click` with `args`) run before the script reruns, which keeps "New Chat" and "switch chat" logic in small functions
+- Tools for a LangGraph chatbot: `@tool` turns a Python function into a tool, and `model.bind_tools(tools)` tells the model which tools exist. The model then replies with `tool_calls` (a request with a name and arguments) instead of text, and it does not run anything itself
+- `ToolNode(tools)` runs the requested tools and adds the results as `ToolMessage`s. `add_conditional_edges("chatNode", tools_condition)` sends the graph to `tools` when the reply has tool calls and to `END` when it does not, and an edge from `tools` back to `chatNode` closes the loop
+- A model can ask for several tools in one reply, and `ToolNode` runs them together
+- A tool's name, docstring, and type hints (such as a `Literal`) are all the model knows about it, so a vague docstring leads to invented arguments. Bad arguments come back as an error message, and tools should catch their own errors and return them as text so the model can react instead of the run crashing
+- Streaming (`stream_mode="messages"`) with Cohere tool calls can produce empty or fragmented tool calls. Filtering `tool_calls` in the node fixes it, and printing only `chatNode` text (`metadata["langgraph_node"]`) keeps raw tool output off the screen
+- After a failed run, the saved history in that `thread_id` can stay broken, so a new `thread_id` is needed. A graph also keeps the node functions it was built with, so the graph cell must be run again after editing a node
+- Tracing a LangGraph app in LangSmith needs only environment variables (`LANGCHAIN_TRACING_V2`, `LANGCHAIN_API_KEY`, `LANGCHAIN_PROJECT`). A separate project per app keeps runs apart
