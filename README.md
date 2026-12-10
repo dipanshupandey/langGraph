@@ -16,7 +16,7 @@ It is a personal learning project, not production code.
 | `6_Conditional_Simple_Workflow.ipynb` | Conditional workflow: a node generates random marks, and a routing function sends the graph to a fail, average, or good node based on the score |
 | `7_Conditional_LLM_Workflow.ipynb` | Conditional LLM workflow: an LLM classifies a review as positive or negative; positive reviews get a thank-you reply, negative ones are diagnosed (issue type, tone, urgency) with structured output and get a support reply |
 | `8_Iterative_LLM_Workflow.ipynb` | Iterative (loop) LLM workflow: one model generates a tweet, a second evaluates it with structured output, and a third rewrites it from the feedback; the loop repeats until the tweet is approved or a maximum iteration count is reached |
-| `9_Project_Chatbot.ipynb` | Chatbot project: a LangGraph chatbot using a Cohere model, with conversation memory per `thread_id` (via `MemorySaver`) and a terminal chat loop that streams replies. It also has three tools (web search, a weather API, and a calculator I wrote): the model decides whether to answer or call a tool, and the tool results go back to the model, traced in LangSmith |
+| `9_Project_Chatbot.ipynb` | Chatbot project: a LangGraph chatbot using a Cohere model, with conversation memory per `thread_id` (via `MemorySaver`) and a terminal chat loop that streams replies. It also has three tools: web search and a weather API as local tools, and a calculator served by my own MCP server (`mcp-calculator/`). The model decides whether to answer or call a tool, and the tool results go back to the model, traced in LangSmith |
 
 More notebooks will be added as I progress.
 
@@ -25,7 +25,7 @@ More notebooks will be added as I progress.
 ```zsh
 python3 -m venv myenv
 source myenv/bin/activate
-pip install langgraph langgraph-checkpoint-sqlite cohere langchain-cohere pydantic python-dotenv jupyter streamlit
+pip install langgraph langgraph-checkpoint-sqlite cohere langchain-cohere pydantic python-dotenv jupyter streamlit ddgs mcp langchain-mcp-adapters
 ```
 
 Create a `.env` file in the project root with your API key (it is git-ignored, so it is never committed):
@@ -52,6 +52,28 @@ streamlit run projectChatBot/frontend.py
 ```
 
 Chats are saved to `chatbot.db`, so they survive restarts. The file is created in the folder you launch the app from. It contains your conversations, so don't commit it (add it to `.gitignore`). A new chat is saved only after its first message, so an unused chat disappears when the page is refreshed.
+
+## MCP server
+
+MCP (Model Context Protocol) is a standard way to put tools in their own program, so any app that speaks MCP can use them. I built a calculator MCP server and connected it to the chatbot in `9_Project_Chatbot.ipynb`.
+
+| Part | Role |
+| --- | --- |
+| `mcp-calculator/calculator_server.py` | The server. `FastMCP("calculator")` with one tool, `calculate` (add, subtract, multiply, divide on two numbers), started with `mcp.run(transport="stdio")` |
+| `9_Project_Chatbot.ipynb` | The client. `MultiServerMCPClient` (from `langchain-mcp-adapters`) starts the server and `await client.get_tools()` turns its tools into LangChain tools |
+
+I don't start the server myself: with the `stdio` transport, the notebook launches it as a child process and they talk through standard input and output.
+
+What I learned:
+
+- `@mcp.tool()` works like `@tool`: the function name, docstring, and type hints become the tool's name, description, and argument schema, which is all the model sees.
+- A stdio server must not `print()`, because standard output carries the protocol messages. Debug output has to go to `logging` or `stderr`.
+- A raw MCP client only needs three calls: `initialize`, `list_tools`, and `call_tool`. Testing the server this way, before connecting it to LangGraph, shows the exact schema the model receives.
+- The rest of the graph is unchanged. `bind_tools`, `ToolNode`, and `tools_condition` work the same, and `ToolNode` does not care whether a tool is local or from MCP.
+- Local and MCP tools can be mixed in one list (`[search_web, get_weather] + mcp_tools`). Two tools with the same name would clash, so the local `calculate` is left out of the list.
+- MCP tools from the adapter only have an async version, because calling them means sending a message to another process and waiting. The sync `bot.stream` fails with `StructuredTool does not support sync invocation`, so the chat loop uses `async for ... in bot.astream(...)`. Local sync tools still work in the async loop.
+- `for` goes with `bot.stream` and `async for` goes with `bot.astream`. Mixing them gives `'async for' requires an object with __aiter__`.
+- Jupyter allows `await` and `async for` directly in a cell, so no extra setup was needed.
 
 ## LangSmith
 
@@ -165,3 +187,6 @@ I also traced the chatbot with tools in `9_Project_Chatbot.ipynb`. Its runs go t
 - Streaming (`stream_mode="messages"`) with Cohere tool calls can produce empty or fragmented tool calls. Filtering `tool_calls` in the node fixes it, and printing only `chatNode` text (`metadata["langgraph_node"]`) keeps raw tool output off the screen
 - After a failed run, the saved history in that `thread_id` can stay broken, so a new `thread_id` is needed. A graph also keeps the node functions it was built with, so the graph cell must be run again after editing a node
 - Tracing a LangGraph app in LangSmith needs only environment variables (`LANGCHAIN_TRACING_V2`, `LANGCHAIN_API_KEY`, `LANGCHAIN_PROJECT`). A separate project per app keeps runs apart
+- MCP: a server (here `FastMCP` with `@mcp.tool()`) owns the tools, and a client asks it for its tools and calls them. The `stdio` transport lets the client start the server as a child process
+- `langchain-mcp-adapters` (`MultiServerMCPClient`, `get_tools()`) turns MCP tools into normal LangChain tools, so the existing graph (`bind_tools`, `ToolNode`) works unchanged and local and MCP tools can be combined in one list
+- MCP tools are async-only, so a graph that uses them is run with `astream` and `async for`, while local sync tools keep working
