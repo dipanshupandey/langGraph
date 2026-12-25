@@ -16,7 +16,7 @@ It is a personal learning project, not production code.
 | `6_Conditional_Simple_Workflow.ipynb` | Conditional workflow: a node generates random marks, and a routing function sends the graph to a fail, average, or good node based on the score |
 | `7_Conditional_LLM_Workflow.ipynb` | Conditional LLM workflow: an LLM classifies a review as positive or negative; positive reviews get a thank-you reply, negative ones are diagnosed (issue type, tone, urgency) with structured output and get a support reply |
 | `8_Iterative_LLM_Workflow.ipynb` | Iterative (loop) LLM workflow: one model generates a tweet, a second evaluates it with structured output, and a third rewrites it from the feedback; the loop repeats until the tweet is approved or a maximum iteration count is reached |
-| `9_Project_Chatbot.ipynb` | Chatbot project: a LangGraph chatbot using a Cohere model, with conversation memory per `thread_id` (via `MemorySaver`) and a terminal chat loop that streams replies. It also has three tools: web search and a weather API as local tools, and a calculator served by my own MCP server (`mcp-calculator/`). The model decides whether to answer or call a tool, and the tool results go back to the model, traced in LangSmith |
+| `9_Project_Chatbot.ipynb` | Chatbot project: a LangGraph chatbot using a Cohere model, with conversation memory per `thread_id` (via `MemorySaver`) and a terminal chat loop that streams replies. It also has four tools: web search and a weather API as local tools, and a calculator and a PDF search (RAG) served by my own MCP servers (`mcp-calculator/`, `mcp-rag/`). The model decides whether to answer or call a tool, and the tool results go back to the model, traced in LangSmith |
 
 More notebooks will be added as I progress.
 
@@ -25,7 +25,7 @@ More notebooks will be added as I progress.
 ```zsh
 python3 -m venv myenv
 source myenv/bin/activate
-pip install langgraph langgraph-checkpoint-sqlite cohere langchain-cohere pydantic python-dotenv jupyter streamlit ddgs mcp langchain-mcp-adapters
+pip install langgraph langgraph-checkpoint-sqlite cohere langchain-cohere pydantic python-dotenv jupyter streamlit ddgs mcp langchain-mcp-adapters langchain-community faiss-cpu pypdf
 ```
 
 Create a `.env` file in the project root with your API key (it is git-ignored, so it is never committed):
@@ -74,6 +74,32 @@ What I learned:
 - MCP tools from the adapter only have an async version, because calling them means sending a message to another process and waiting. The sync `bot.stream` fails with `StructuredTool does not support sync invocation`, so the chat loop uses `async for ... in bot.astream(...)`. Local sync tools still work in the async loop.
 - `for` goes with `bot.stream` and `async for` goes with `bot.astream`. Mixing them gives `'async for' requires an object with __aiter__`.
 - Jupyter allows `await` and `async for` directly in a cell, so no extra setup was needed.
+
+### RAG tool as a second MCP server
+
+I then built a RAG (retrieval-augmented generation) tool with FAISS as the vector store, and added it to the same chatbot.
+
+| File | Role |
+| --- | --- |
+| `mcp-rag/build_index.py` | Run once, by hand: loads a PDF (`PyPDFLoader`), splits it into 1,000-character chunks with 150 overlap, embeds them with `CohereEmbeddings` (`embed-english-v3.0`), and saves a FAISS index to `mcp-rag/faiss_index/` |
+| `mcp-rag/rag_server.py` | MCP server with one tool, `search_documents`, which loads the saved index and returns the 4 most relevant passages with page numbers |
+
+Build the index before starting the chatbot (from the project root). It uses the test PDF by default, or a PDF path you pass:
+
+```zsh
+python mcp-rag/build_index.py
+```
+
+What I learned:
+
+- The tool only retrieves. The chatbot's model reads the returned passages and writes the answer, and it decides when a question needs the document.
+- Indexing and searching are separate. The notebook never calls `build_index.py`. It only starts the server, which loads the index from disk.
+- `MultiServerMCPClient` can run several servers at once, so one answer can use tools from both (for example, search the PDF, then calculate).
+- The server is its own process, so it loads the API key from `.env` itself.
+- Questions must be embedded with the same model as the chunks.
+- Building again with a new PDF replaces the old index, so it holds one document at a time. It has to be rebuilt by hand when the PDF changes.
+- FAISS saves part of the index as a pickle file, so `load_local` needs `allow_dangerous_deserialization=True`. Only load an index you built yourself.
+- The index is git-ignored, because it contains the text of the PDF.
 
 ## LangSmith
 
