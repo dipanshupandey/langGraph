@@ -165,6 +165,32 @@ I also traced the chatbot with tools in `9_Project_Chatbot.ipynb`. Its runs go t
 - **The final answer was wrong, and the trace showed why.** The weather tool returns only the `current` part of the response, so the city is not visible. Searching `"Delhi"` gave Delhi, Ontario, Canada (5°C), while `"Delhi, India"` gave Delhi, India. The model also averaged the wrong numbers: with a calculator that takes only two numbers, it added Mumbai and Chennai and divided by 3, which gave 20 instead of about 21.67.
 - **Tokens grow every round.** Input tokens went from 148 to about 1,500 over the rounds, because each round resends the whole history, including the long weather responses.
 
+## Human in the loop (HITL)
+
+Human in the loop means the graph pauses and waits for a person before it carries on.
+
+| File | What it does |
+| --- | --- |
+| `BasicHITL.py` | One node. It asks for permission (yes/no) before the model answers the question |
+| `StockHITL.py` | A stock assistant with two tools, `get_stock_price` (Yahoo Finance, unofficial) and `buy_stock`. Looking up a price runs freely, but buying pauses for approval. The purchase is simulated |
+
+Run them from the project root:
+
+```zsh
+python BasicHITL.py
+python StockHITL.py
+```
+
+What I learned:
+
+- `interrupt(question)` pauses the graph, and the question comes back to the program in `result["__interrupt__"]`.
+- `bot.invoke(Command(resume=answer), config=config)` continues the run, and `answer` becomes the return value of `interrupt()`.
+- A checkpointer and the same `thread_id` are needed, because the paused run is saved under that id.
+- On resume the node (or tool) runs again from the top. The `interrupt()` line runs again too, but returns the saved answer instead of pausing.
+- With several interrupts, the answers are matched by order, and each resume moves on to the next unanswered one. A `while "__interrupt__" in result:` loop handles them all.
+- Because code before `interrupt()` is repeated, the real action (calling the model, placing an order) goes after it.
+- An interrupt can sit inside a tool, so only the risky tool asks for approval.
+
 ## Concepts covered so far
 
 - Defining graph state with `TypedDict`
