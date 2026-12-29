@@ -216,6 +216,29 @@ What I learned:
 - The calling node does the mapping: it passes parent data in (`{"text": state["answer_english"]}`) and writes the result back (`result["translation"]` to `answer_hindi`).
 - To the parent, the calling node is an ordinary node.
 
+`SubgraphAsNode.py` shows the second way: the compiled subgraph is added as a node itself, with `builder.add_node("translate", subgraph)`.
+
+```
+Parent:    START → answer → translate → END
+                                │ this node is the subgraph
+                             START → translate_text → END
+```
+
+Run it from the project root:
+
+```zsh
+python SubgraphAsNode.py
+```
+
+What I learned:
+
+- No wrapper function or `invoke` call is needed for the subgraph.
+- The two graphs pass data through keys with the same name (`answer_english`, `answer_hindi`).
+- If the subgraph's key is renamed (e.g. `answer_english` to `text`), the parent's value is not passed in, and reading `state["text"]` fails with a `KeyError`.
+- `graph.get_graph(xray=True)` shows the inside of the subgraph in the diagram.
+
+Use the first way when the two graphs have different state keys, and the second when they share them.
+
 ## Concepts covered so far
 
 - Defining graph state with `TypedDict`
@@ -267,3 +290,4 @@ What I learned:
 - MCP: a server (here `FastMCP` with `@mcp.tool()`) owns the tools, and a client asks it for its tools and calls them. The `stdio` transport lets the client start the server as a child process
 - `langchain-mcp-adapters` (`MultiServerMCPClient`, `get_tools()`) turns MCP tools into normal LangChain tools, so the existing graph (`bind_tools`, `ToolNode`) works unchanged and local and MCP tools can be combined in one list
 - MCP tools are async-only, so a graph that uses them is run with `astream` and `async for`, while local sync tools keep working
+- Subgraphs: a node can call a compiled graph with `invoke` and map the data itself, or the compiled graph can be added as a node that shares state keys with the parent
