@@ -191,6 +191,31 @@ What I learned:
 - Because code before `interrupt()` is repeated, the real action (calling the model, placing an order) goes after it.
 - An interrupt can sit inside a tool, so only the risky tool asks for approval.
 
+## Subgraphs
+
+A subgraph is a compiled graph that is used inside another graph.
+
+`SubgraphInvoke.py` shows the first way to do it: a node of the parent graph calls the subgraph with `subgraph.invoke(...)`. The parent answers a question in English, and the subgraph translates the answer to Hindi.
+
+```
+Parent:    START → answer → translate → END
+                               │ subgraph.invoke(...)
+Subgraph:            START → translate_text → END
+```
+
+Run it from the project root:
+
+```zsh
+python SubgraphInvoke.py
+```
+
+What I learned:
+
+- A subgraph is built and compiled like any other graph, and can also be invoked on its own.
+- This way is useful when the two graphs have different states. The parent's keys (`question`, `answer_english`, `answer_hindi`) and the subgraph's keys (`text`, `translation`) do not overlap.
+- The calling node does the mapping: it passes parent data in (`{"text": state["answer_english"]}`) and writes the result back (`result["translation"]` to `answer_hindi`).
+- To the parent, the calling node is an ordinary node.
+
 ## Concepts covered so far
 
 - Defining graph state with `TypedDict`
